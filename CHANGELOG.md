@@ -5,6 +5,17 @@ All notable changes to TvhGO are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0]
+
+### Changed
+- Dialogs: windows that show details, confirmations or forms are now centred; action menus and pickers stay as bottom sheets.
+- Status page rewritten to mirror the Tvheadend API: server name, `sw_version`, `api_version`, capabilities, channel/group counts, subscriptions, input streams and connections. Subscriptions show user, client, channel, service, state, profile, start time, errors, bitrate, totals, PID count and address; inputs show `subs`, `weight`, `pids`, `signal`/`signal_scale`, `snr`/`snr_scale`, `ber`, `unc`, `bps`, `te`, `cc` and the bit/block error counters; connections show type, user, peer, server, streaming state, start time and id.
+- Channel list: pinned channels (★) are sorted first; long-press a channel to pin or unpin it.
+
+### Added
+- EPG: switch between the timeline and a list view; the list has a search field matching title, channel name, subtitle and description, sorted by start time.
+- First-run: a welcome dialog explains the server setup, and the server form has a “Test connection” button that reports the server name or the reason for failure.
+
 ## [1.98]
 
 ### Added

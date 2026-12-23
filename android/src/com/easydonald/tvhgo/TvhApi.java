@@ -141,6 +141,32 @@ public class TvhApi {
         }
     }
 
+    /** 服务器信息（完整字段） */
+    public static class ServerInfo {
+        public String name = "";
+        public String swVersion = "";
+        public String apiVersion = "";
+        public String capabilities = "";
+    }
+
+    public ServerInfo serverInfoDetail() throws IOException {
+        JSONObject o = requestJson("/api/serverinfo", "GET", null);
+        ServerInfo si = new ServerInfo();
+        si.name = o.optString("name", "");
+        si.swVersion = o.optString("sw_version", "");
+        si.apiVersion = o.optString("api_version", "");
+        JSONArray caps = o.optJSONArray("capabilities");
+        if (caps != null) {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < caps.length(); i++) {
+                if (sb.length() > 0) sb.append(", ");
+                sb.append(caps.optString(i));
+            }
+            si.capabilities = sb.toString();
+        }
+        return si;
+    }
+
     /** 服务器信息 */
     public String serverInfo() throws IOException {
         try {
@@ -250,6 +276,12 @@ public class TvhApi {
             s.title = o.optString("title");
             s.inBps = o.optDouble("in", 0);
             s.outBps = o.optDouble("out", 0);
+            s.start = o.optLong("start", 0);
+            s.errors = o.optInt("errors", 0);
+            s.hostname = o.optString("hostname", "");
+            s.pids = o.optJSONArray("pids") == null ? 0 : o.optJSONArray("pids").length();
+            s.totalIn = o.optDouble("total_in", 0);
+            s.totalOut = o.optDouble("total_out", 0);
             out.add(s);
         }
         return out;
@@ -274,6 +306,19 @@ public class TvhApi {
             in.subs = o.optInt("subs", 0);
             in.signal = o.optInt("signal", 0);
             in.snr = o.optInt("snr", 0);
+            in.weight = o.optInt("weight", 0);
+            in.ber = o.optInt("ber", 0);
+            in.unc = o.optInt("unc", 0);
+            in.signalScale = o.optInt("signal_scale", 0);
+            in.snrScale = o.optInt("snr_scale", 0);
+            in.pids = o.optJSONArray("pids") == null ? 0 : o.optJSONArray("pids").length();
+            in.bps = o.optLong("bps", 0);
+            in.te = o.optInt("te", 0);
+            in.cc = o.optInt("cc", 0);
+            in.ecBit = o.optInt("ec_bit", 0);
+            in.tcBit = o.optInt("tc_bit", 0);
+            in.ecBlock = o.optInt("ec_block", 0);
+            in.tcBlock = o.optInt("tc_block", 0);
             out.add(in);
         }
         return out;
@@ -286,6 +331,8 @@ public class TvhApi {
         public String peer = "";
         public String type = "";
         public int streaming;
+        public long started;
+        public String server = "";
     }
 
     public List<ConnInfo> connectionsList() throws IOException {
@@ -301,6 +348,8 @@ public class TvhApi {
                 c.peer = o.optString("peer") + ":" + o.optString("peer_port");
                 c.type = o.optString("type");
                 c.streaming = o.optInt("streaming", 0);
+                c.started = o.optLong("started", 0);
+                c.server = o.optString("server", "") + ":" + o.optString("server_port", "");
                 out.add(c);
             } catch (org.json.JSONException ignored) {
             }

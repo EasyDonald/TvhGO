@@ -50,11 +50,13 @@ public class Sheet {
         return g;
     }
 
-    private GradientDrawable sheetBg() {
+    private GradientDrawable sheetBg(boolean center) {
         GradientDrawable g = new GradientDrawable();
         g.setColor(Theme.CARD);
         float r = dp(22);
-        g.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
+        g.setCornerRadii(center
+                ? new float[]{r, r, r, r, r, r, r, r}
+                : new float[]{r, r, r, r, 0, 0, 0, 0});
         return g;
     }
 
@@ -108,6 +110,8 @@ public class Sheet {
         private CharSequence posText, negText, neuText;
         private DialogInterface.OnClickListener posListener, negListener, neuListener;
         private boolean cancelable = true;
+        private boolean center = false;
+        private boolean centerSet = false;
 
         public Builder(Context c) {
             ctx = c;
@@ -165,6 +169,19 @@ public class Sheet {
             return this;
         }
 
+        /** 是否是居中显示的窗口（详情/确认/表单），而不是底部菜单 */
+        public Builder setCenter(boolean b) {
+            center = b;
+            centerSet = true;
+            return this;
+        }
+
+        boolean isCenter() {
+            if (centerSet) return center;
+            // 自动判断：没有选项列表、但有正文或自定义内容 → 居中
+            return items == null && (message != null || view != null);
+        }
+
         public Sheet create() {
             return build();
         }
@@ -198,24 +215,32 @@ public class Sheet {
     private void buildContent(Builder b, final boolean cancelable) {
         int dp12 = dp(12);
 
-        // 面板：底部卡片
+        // 面板：居中窗口 或 底部卡片
+        final boolean center = b.isCenter();
         LinearLayout panel = new LinearLayout(ctx);
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setBackground(sheetBg());
+        panel.setBackground(sheetBg(center));
         panel.setPadding(0, 0, 0, dp(8));
 
+        int screenW = ctx.getResources().getDisplayMetrics().widthPixels;
         FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        panelLp.gravity = Gravity.BOTTOM;
+                center ? (int) (screenW * 0.9f) : ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        panelLp.gravity = center ? Gravity.CENTER : Gravity.BOTTOM;
 
-        // 拖动条
-        View handle = new View(ctx);
-        handle.setBackground(rounded(Theme.LINE, 2));
-        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(dp(38), dp(4));
-        hlp.gravity = Gravity.CENTER_HORIZONTAL;
-        hlp.topMargin = dp(10);
-        hlp.bottomMargin = dp(4);
-        panel.addView(handle, hlp);
+        if (!center) {
+            // 拖动条（仅底部卡片）
+            View handle = new View(ctx);
+            handle.setBackground(rounded(Theme.LINE, 2));
+            LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(dp(38), dp(4));
+            hlp.gravity = Gravity.CENTER_HORIZONTAL;
+            hlp.topMargin = dp(10);
+            hlp.bottomMargin = dp(4);
+            panel.addView(handle, hlp);
+        } else if (b.title != null) {
+            // 居中窗口顶部留白
+            panel.setPadding(0, dp(4), 0, dp(8));
+        }
 
         // 标题
         if (b.title != null) {

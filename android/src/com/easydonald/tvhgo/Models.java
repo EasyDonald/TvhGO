@@ -28,6 +28,12 @@ class SubInfo {
     String title = "";
     double inBps;
     double outBps;
+    long start;
+    int errors;
+    String hostname = "";
+    int pids;
+    double totalIn;
+    double totalOut;
 }
 
 
@@ -39,6 +45,19 @@ class InputInfo {
     int subs;
     int signal;
     int snr;
+    int weight;
+    int ber;
+    int unc;
+    int signalScale;
+    int snrScale;
+    int pids;
+    long bps;
+    int te;
+    int cc;
+    int ecBit;
+    int tcBit;
+    int ecBlock;
+    int tcBlock;
 }
 
 /** 录制任务 */

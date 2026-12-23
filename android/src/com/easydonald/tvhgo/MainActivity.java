@@ -109,6 +109,14 @@ public class MainActivity extends Activity {
     private LinearLayout epgView;
     private EpgTimelineView timeline;
     private TextView epgStatus;
+    private boolean epgListMode = false;
+    private ListView epgList;
+    private EditText epgSearch;
+    private LinearLayout epgListWrap;
+    private TextView epgToggle;
+    private final List<EpgEvent> epgAll = new ArrayList<EpgEvent>();
+    private final List<EpgEvent> epgShown = new ArrayList<EpgEvent>();
+    private EpgAdapter epgAdapter;
 
     // 录制
     private LinearLayout dvrView;
@@ -144,7 +152,7 @@ public class MainActivity extends Activity {
         api = TvhApi.from(prefs);
         buildUi();
         loadChannels();
-        if (prefs.pass.isEmpty()) showSettings(true);
+        if (prefs.pass.isEmpty()) showWelcome();
     }
 
     @Override
@@ -472,31 +480,21 @@ public class MainActivity extends Activity {
                     final List<SubInfo> subs = api.subscriptions();
                     final List<InputInfo> ins = api.inputs();
                     final List<TvhApi.ConnInfo> cl = api.connectionsList();
-                    final String info;
-                    final int conns, chCount, tagCount;
-                    if (silent) {
-                        info = lastInfo;
-                        conns = cl.size();
-                        chCount = lastChCount;
-                        tagCount = lastTagCount;
-                    } else {
-                        info = api.serverInfo();
-                        conns = cl.size();
-                        chCount = all.size();
-                        tagCount = tagNames.size();
-                    }
+                    final TvhApi.ServerInfo si = api.serverInfoDetail();
+                    final int chCount = silent ? lastChCount : all.size();
+                    final int tagCount = silent ? lastTagCount : tagNames.size();
                     ui.post(new Runnable() {
                         public void run() {
                             statusBusy = false;
                             progress.setVisibility(View.GONE);
                             statusLoaded = true;
-                            lastInfo = info;
-                            lastConns = conns;
+                            lastInfo = si.name;
+                            lastConns = cl.size();
                             connList = cl;
                             lastChCount = chCount;
                             lastTagCount = tagCount;
                             int y = statusView.getScrollY();
-                            renderStatus(info, subs, ins, conns, chCount, tagCount);
+                            renderStatus(si, subs, ins, cl, chCount, tagCount);
                             statusView.scrollTo(0, y);
                         }
                     });
@@ -528,50 +526,118 @@ public class MainActivity extends Activity {
         return t;
     }
 
-    private void renderStatus(String info, List<SubInfo> subs, List<InputInfo> ins,
-                              int conns, int chCount, int tagCount) {
-        statusContent.removeAllViews();
-        statusContent.addView(section(tr("服务器")));
-        statusContent.addView(kv(tr("名称"), info.isEmpty() ? "Tvheadend" : info));
-        statusContent.addView(kv(tr("频道 / 分组"), chCount + tr(" 个 / ") + tagCount + tr(" 个")));
-        statusContent.addView(kv(tr("事件连接"), conns + tr(" 条")));
+    /** 状态卡片（点击可查看完整字段） */
+    private LinearLayout statusCard(String title, String... lines) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(roundBg(CARD, 14));
+        box.setPadding(dp(12), dp(9), dp(12), dp(9));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(6);
+        box.setLayoutParams(lp);
+        if (title != null && !title.isEmpty()) {
+            box.addView(text(title, 13, TEXT, true));
+        }
+        for (String line : lines) {
+            if (line == null || line.isEmpty()) continue;
+            box.addView(text(line, 11, DIM, false));
+        }
+        return box;
+    }
 
+    private void renderStatus(TvhApi.ServerInfo si, List<SubInfo> subs, List<InputInfo> ins,
+                              List<TvhApi.ConnInfo> cl, int chCount, int tagCount) {
+        statusContent.removeAllViews();
+
+        // ---- 服务器：完全按 /api/serverinfo 返回 ----
+        statusContent.addView(section(tr("服务器")));
+        statusContent.addView(kv("name", si.name.isEmpty() ? "Tvheadend" : si.name));
+        statusContent.addView(kv("sw_version", si.swVersion.isEmpty() ? "—" : si.swVersion));
+        statusContent.addView(kv("api_version", si.apiVersion.isEmpty() ? "—" : si.apiVersion));
+        statusContent.addView(kv("capabilities", si.capabilities.isEmpty() ? "—" : si.capabilities));
+        statusContent.addView(kv(tr("频道 / 分组"), chCount + " / " + tagCount));
+        statusContent.addView(kv(tr("订阅 / 输入流 / 连接"),
+                subs.size() + " / " + ins.size() + " / " + cl.size()));
+
+        // ---- 当前订阅：客户端们 ----
         statusContent.addView(section(tr("当前订阅（") + subs.size() + "）"));
         if (subs.isEmpty()) statusContent.addView(text(tr("暂无客户端在观看"), 12, DIM, false));
-        for (SubInfo s : subs) {
-            LinearLayout box = new LinearLayout(this);
-            box.setOrientation(LinearLayout.VERTICAL);
-            box.setBackground(roundBg(CARD, 14));
-            box.setPadding(dp(10), dp(8), dp(10), dp(8));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            lp.bottomMargin = dp(6);
-            String ua = (s.client == null || s.client.trim().isEmpty())
-                    ? (s.title == null || s.title.trim().isEmpty() ? "—" : s.title)
-                    : s.client;
-            String who = (s.username == null || s.username.trim().isEmpty()) ? "—" : s.username;
-            box.addView(text(who + "  ·  " + shorten(ua, 42), 13, TEXT, true));
-            box.addView(text(tr("频道：") + s.channel + (s.service.isEmpty() ? "" : "（" + shorten(s.service, 40) + "）"), 11, DIM, false));
-            box.addView(text(tr("状态：") + s.state + "  ·  " + s.profile + "  ·  " +
-                    kbps(s.inBps) + tr(" 入 / ") + kbps(s.outBps) + tr(" 出"), 11, DIM, false));
-            final SubInfo subRef = s;
+        for (SubInfo sub : subs) {
+            String ua = (sub.client == null || sub.client.trim().isEmpty())
+                    ? (sub.title == null || sub.title.trim().isEmpty() ? "—" : sub.title)
+                    : sub.client;
+            String who = (sub.username == null || sub.username.trim().isEmpty()) ? "—" : sub.username;
+            LinearLayout box = statusCard(who + "  ·  " + shorten(ua, 42),
+                    tr("频道：") + sub.channel + (sub.service.isEmpty() ? "" : "（" + shorten(sub.service, 40) + "）"),
+                    tr("状态：") + sub.state + "  ·  " + sub.profile,
+                    tr("开始：") + fmt(sub.start) + "  ·  " + tr("错误 ") + sub.errors,
+                    tr("入 / 出：") + kbps(sub.inBps) + " / " + kbps(sub.outBps),
+                    tr("累计：") + fmtSize((long) sub.totalIn) + " / " + fmtSize((long) sub.totalOut)
+                            + "  ·  PID " + sub.pids,
+                    tr("地址：") + sub.hostname);
+            final SubInfo subRef = sub;
             box.setOnClickListener(new View.OnClickListener() {
                 public void onClick(View v) { subDialog(subRef); }
             });
-            statusContent.addView(box, lp);
+            statusContent.addView(box);
         }
 
-        // 输入流：只显示调谐器与流信息，不显示码率
+        // ---- 输入流：完全按 /api/status/inputs ----
         statusContent.addView(section(tr("输入流（") + ins.size() + "）"));
         if (ins.isEmpty()) statusContent.addView(text(tr("当前没有活动的输入流"), 12, DIM, false));
         for (InputInfo in : ins) {
-            statusContent.addView(kv(in.input, shorten(in.stream, 46)));
-            statusContent.addView(text(tr("  订阅 ") + in.subs
-                    + (in.signal > 0 ? tr("  ·  信号 ") + in.signal : ""), 10, DIM, false));
+            final InputInfo ref = in;
+            LinearLayout box = statusCard(in.input + "  ·  " + shorten(in.stream, 40),
+                    "subs " + in.subs + "  ·  weight " + in.weight + "  ·  pids " + in.pids,
+                    "signal " + in.signal + " (scale " + in.signalScale + ")  ·  snr " + in.snr
+                            + " (scale " + in.snrScale + ")",
+                    "ber " + in.ber + "  ·  unc " + in.unc + "  ·  bps " + in.bps,
+                    "te " + in.te + "  ·  cc " + in.cc + "  ·  ec_bit " + in.ecBit
+                            + "  ·  tc_bit " + in.tcBit + "  ·  ec_block " + in.ecBlock
+                            + "  ·  tc_block " + in.tcBlock);
+            box.setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) { showInputDetail(ref); }
+            });
+            statusContent.addView(box);
         }
+
+        // ---- 连接：完全按 /api/status/connections ----
+        statusContent.addView(section(tr("连接（") + cl.size() + "）"));
+        if (cl.isEmpty()) statusContent.addView(text(tr("暂无连接"), 12, DIM, false));
+        for (TvhApi.ConnInfo c : cl) {
+            statusContent.addView(statusCard(c.type + "  ·  " + c.user,
+                    c.peer + "  →  " + c.server + "  ·  " + tr("流式：") + c.streaming,
+                    tr("开始") + "：" + fmt(c.started) + "  ·  ID " + c.id));
+        }
+
+        // 底部操作
+        TextView btn = text(tr("断开全部连接"), 13, ACCENT, true);
+        btn.setGravity(Gravity.CENTER);
+        btn.setPadding(dp(12), dp(12), dp(12), dp(12));
+        btn.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { confirmCancelAll(); }
+        });
+        statusContent.addView(btn);
     }
 
-    /** 订阅详情：可播放该频道、断开该用户 */
+    private void showInputDetail(InputInfo in) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("input：").append(in.input).append("\n");
+        sb.append("stream：").append(in.stream).append("\n");
+        sb.append("subs：").append(in.subs).append("  weight：").append(in.weight).append("\n");
+        sb.append("pids：").append(in.pids).append("\n");
+        sb.append("signal：").append(in.signal).append("  scale：").append(in.signalScale).append("\n");
+        sb.append("snr：").append(in.snr).append("  scale：").append(in.snrScale).append("\n");
+        sb.append("ber：").append(in.ber).append("  unc：").append(in.unc).append("\n");
+        sb.append("bps：").append(in.bps).append("\n");
+        sb.append("te：").append(in.te).append("  cc：").append(in.cc).append("\n");
+        sb.append("ec_bit：").append(in.ecBit).append("  tc_bit：").append(in.tcBit).append("\n");
+        sb.append("ec_block：").append(in.ecBlock).append("  tc_block：").append(in.tcBlock);
+        dlg().setTitle(tr("输入流详情")).setMessage(sb.toString())
+                .setPositiveButton(tr("关闭"), null).show();
+    }
+
     private void subDialog(final SubInfo s) {
         final int matched = countUserConnections(s.username);
         final Channel ch = findChannelByName(s.channel);
@@ -583,7 +649,13 @@ public class MainActivity extends Activity {
                 + tr("频道") + "：" + s.channel + "\n"
                 + tr("服务") + "：" + s.service + "\n"
                 + "profile：" + s.profile + "\n"
-                + tr("码率") + "：" + kbps(s.inBps) + " / " + kbps(s.outBps) + "\n\n"
+                + tr("状态") + "：" + s.state + "\n"
+                + tr("开始") + "：" + fmt(s.start) + "\n"
+                + tr("错误") + "：" + s.errors + "\n"
+                + tr("码率") + "：" + kbps(s.inBps) + " / " + kbps(s.outBps) + "\n"
+                + tr("累计") + "：" + fmtSize((long) s.totalIn) + " / " + fmtSize((long) s.totalOut) + "\n"
+                + "PID：" + s.pids + tr(" 个") + "\n"
+                + tr("地址") + "：" + s.hostname + "\n\n"
                 + tr("该用户当前有") + " " + matched + " " + tr("条连接");
 
         List<String> acts = new ArrayList<String>();
@@ -715,7 +787,57 @@ public class MainActivity extends Activity {
         bar.setGravity(Gravity.CENTER_VERTICAL);
         epgStatus = text(tr("拖动浏览，点节目可播放/录制"), 10, DIM, false);
         bar.addView(epgStatus, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        epgToggle = text(tr("列表"), 12, ACCENT, true);
+        epgToggle.setPadding(dp(10), dp(4), dp(10), dp(4));
+        epgToggle.setBackground(roundBg(Theme.isDark() ? 0x2626C6DA : 0x3326C6DA, 14, false));
+        epgToggle.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                epgListMode = !epgListMode;
+                applyEpgMode();
+            }
+        });
+        bar.addView(epgToggle);
         v.addView(bar);
+
+        // 列表模式：搜索框 + 列表
+        epgListWrap = new LinearLayout(this);
+        epgListWrap.setOrientation(LinearLayout.VERTICAL);
+        epgListWrap.setVisibility(View.GONE);
+        LinearLayout searchWrap = new LinearLayout(this);
+        searchWrap.setPadding(dp(14), 0, dp(14), dp(6));
+        epgSearch = new EditText(this);
+        epgSearch.setHint(tr("搜索节目（标题 / 频道）"));
+        epgSearch.setHintTextColor(DIM);
+        epgSearch.setTextColor(TEXT);
+        epgSearch.setSingleLine(true);
+        epgSearch.setTextSize(14);
+        epgSearch.setBackground(roundBg(CARD, 14));
+        epgSearch.setPadding(dp(14), dp(9), dp(10), dp(9));
+        epgSearch.addTextChangedListener(new TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            public void onTextChanged(CharSequence s, int a, int b, int c) { applyEpgListFilter(); }
+            public void afterTextChanged(Editable s) {}
+        });
+        searchWrap.addView(epgSearch, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        epgListWrap.addView(searchWrap);
+
+        epgList = new ListView(this);
+        epgList.setDividerHeight(1);
+        epgList.setDivider(new android.graphics.drawable.ColorDrawable(LINE));
+        epgList.setPadding(0, 0, 0, dp(8));
+        epgList.setClipToPadding(false);
+        epgList.setBackgroundColor(BG);
+        epgAdapter = new EpgAdapter();
+        epgList.setAdapter(epgAdapter);
+        epgList.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+            public void onItemClick(AdapterView<?> p, View view, int pos, long id) {
+                if (pos >= 0 && pos < epgShown.size()) epgEventMenu(epgShown.get(pos));
+            }
+        });
+        epgListWrap.addView(epgList, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        v.addView(epgListWrap, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         timeline = new EpgTimelineView(this);
         timeline.setListener(new EpgTimelineView.Listener() {
@@ -761,6 +883,9 @@ public class MainActivity extends Activity {
                                 }
                             });
                             timeline.setData(rows, evs, from, to);
+                            epgAll.clear();
+                            epgAll.addAll(evs);
+                            applyEpgListFilter();
                             epgStatus.setText(tr("节目 ") + evs.size() + tr(" 条 · ") + rows.size() + tr(" 个频道 · ") +
                                     fmt(from) + " ~ " + fmt(to));
                         }
@@ -777,7 +902,57 @@ public class MainActivity extends Activity {
         });
     }
 
+    /** 切换时间轴 / 列表显示 */
+    private void applyEpgMode() {
+        epgToggle.setText(epgListMode ? tr("时间轴") : tr("列表"));
+        epgListWrap.setVisibility(epgListMode ? View.VISIBLE : View.GONE);
+        timeline.setVisibility(epgListMode ? View.GONE : View.VISIBLE);
+        if (epgListMode) applyEpgListFilter();
+    }
+
+    private void applyEpgListFilter() {
+        String q = epgSearch == null ? "" : epgSearch.getText().toString().trim().toLowerCase();
+        epgShown.clear();
+        for (EpgEvent e : epgAll) {
+            if (!q.isEmpty()) {
+                String hay = (nullSafe(e.title) + " " + nullSafe(e.channelName) + " "
+                        + nullSafe(e.subtitle) + " " + nullSafe(e.description)).toLowerCase();
+                if (!hay.contains(q)) continue;
+            }
+            epgShown.add(e);
+        }
+        Collections.sort(epgShown, new java.util.Comparator<EpgEvent>() {
+            public int compare(EpgEvent a, EpgEvent b) {
+                if (a.start != b.start) return a.start < b.start ? -1 : 1;
+                return nullSafe(a.channelName).compareToIgnoreCase(nullSafe(b.channelName));
+            }
+        });
+        if (epgAdapter != null) epgAdapter.notifyDataSetChanged();
+    }
+
+    private class EpgAdapter extends BaseAdapter {
+        public int getCount() { return epgShown.size(); }
+        public Object getItem(int i) { return epgShown.get(i); }
+        public long getItemId(int i) { return i; }
+
+        public View getView(int pos, View convert, ViewGroup parent) {
+            EpgEvent e = epgShown.get(pos);
+            LinearLayout row = new LinearLayout(MainActivity.this);
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.setPadding(dp(18), dp(11), dp(14), dp(11));
+            row.setBackgroundColor(BG);
+            row.addView(text(hm.format(new Date(e.start * 1000)) + " - " + hm.format(new Date(e.stop * 1000))
+                    + "  ·  " + e.channelName, 10, DIM, false));
+            row.addView(text(e.title, 14, TEXT, true));
+            if (e.subtitle != null && !e.subtitle.isEmpty()) {
+                row.addView(text(e.subtitle, 11, DIM, false));
+            }
+            return row;
+        }
+    }
+
     private String fmt(long sec) {
+        if (sec <= 0) return "\u2014";
         return new SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(new Date(sec * 1000));
     }
 
@@ -2599,6 +2774,15 @@ public class MainActivity extends Activity {
         if (dvrLoaded) loadDvr();
     }
 
+    /** 收藏键：服务器|账号|频道uuid，切换配置/账号后互不影响 */
+    private String favKey(String channelUuid) {
+        return prefs.base() + "|" + prefs.user + "|" + channelUuid;
+    }
+
+    private boolean isFavorite(Channel c) {
+        return prefs.favorites.contains(favKey(c.uuid));
+    }
+
     private void filterChannels() {
         shown.clear();
         String q = query.toLowerCase();
@@ -2608,6 +2792,14 @@ public class MainActivity extends Activity {
             if (tagFilter != null && tagNames.containsKey(tagFilter) && !c.tags.contains(tagFilter)) continue;
             shown.add(c);
         }
+        // 收藏的频道排在前面，其余保持原顺序
+        Collections.sort(shown, new java.util.Comparator<Channel>() {
+            public int compare(Channel a, Channel b) {
+                boolean fa = isFavorite(a), fb = isFavorite(b);
+                if (fa != fb) return fa ? -1 : 1;
+                return 0;
+            }
+        });
         if (channelAdapter != null) channelAdapter.notifyDataSetChanged();
         if (statusLine != null) {
             statusLine.setText((serverInfo.isEmpty() ? "Tvheadend" : serverInfo) + tr(" · 共 ") + all.size()
@@ -2683,8 +2875,9 @@ public class MainActivity extends Activity {
     }
 
     private void channelMenu(final Channel c) {
+        final boolean fav = isFavorite(c);
         final String[] items = {tr("播放"), tr("复制串流链接"), tr("查看节目单 (EPG)"),
-                tr("编辑频道"), tr("复制频道 ID")};
+                tr("编辑频道"), tr("复制频道 ID"), fav ? tr("取消置顶") : tr("置顶频道")};
         dlg()
                 .setTitle(c.number + "  " + c.name)
                 .setItems(items, new DialogInterface.OnClickListener() {
@@ -2695,6 +2888,13 @@ public class MainActivity extends Activity {
                             case 2: switchTab(TAB_EPG); break;
                             case 3: showEdit(c); break;
                             case 4: copy(c.uuid); break;
+                            case 5: {
+                                String key = favKey(c.uuid);
+                                if (!prefs.favorites.remove(key)) prefs.favorites.add(key);
+                                prefs.save(MainActivity.this);
+                                filterChannels();
+                                break;
+                            }
                         }
                     }
                 }).show();
@@ -2940,6 +3140,24 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    /** 首次使用引导 */
+    private void showWelcome() {
+        dlg().setTitle(tr("欢迎使用 TvhGO"))
+                .setMessage(tr("连接一台 Tvheadend 服务器即可开始使用。") + "\n\n"
+                        + tr("1. 在 Tvheadend 的 Access Entries 中为账号开启 Web interface / Streaming 权限") + "\n"
+                        + tr("2. 填写服务器地址、用户名和密码") + "\n"
+                        + tr("3. 保存后会自动读取频道与 EPG") + "\n\n"
+                        + tr("服务器地址形如 http://192.168.1.10:9981，不需要填写后面的 /。"))
+                .setPositiveButton(tr("开始配置"), new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) { showProfileEdit(-1); }
+                })
+                .setNegativeButton(tr("稍后"), new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) { showSettings(true); }
+                })
+                .setCancelable(false)
+                .show();
+    }
+
     private void showProfileEdit(final int idx) {
         final boolean isNew = idx < 0;
         final ServerProfile src = isNew ? new ServerProfile() : prefs.profiles.get(idx);
@@ -2970,6 +3188,32 @@ public class MainActivity extends Activity {
         pass.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         box.addView(text(tr("密码"), 12, DIM, false));
         box.addView(pass);
+
+        Button test = button(tr("测试连接"), null);
+        test.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                final String base = server.getText().toString().trim();
+                final String u = user.getText().toString().trim();
+                final String pw = pass.getText().toString();
+                toast(tr("正在测试连接…"));
+                bg.execute(new Runnable() {
+                    public void run() {
+                        try {
+                            TvhApi probe = new TvhApi(base, u, pw, "pass");
+                            String name = probe.serverInfo();
+                            ui.post(new Runnable() {
+                                public void run() { toast(tr("连接成功：") + name); }
+                            });
+                        } catch (final Exception e) {
+                            ui.post(new Runnable() {
+                                public void run() { toast(tr("连接失败：") + e.getMessage()); }
+                            });
+                        }
+                    }
+                });
+            }
+        });
+        box.addView(test);
 
 
         ScrollView sv = new ScrollView(this);
@@ -3072,7 +3316,8 @@ public class MainActivity extends Activity {
 
             LinearLayout col = new LinearLayout(MainActivity.this);
             col.setOrientation(LinearLayout.VERTICAL);
-            col.addView(text(String.valueOf(c.name), 16, c.enabled ? TEXT : DIM, true));
+            col.addView(text((isFavorite(c) ? "★ " : "") + String.valueOf(c.name), 16,
+                    c.enabled ? TEXT : DIM, true));
             String sub;
             if (prefs.subtitleMode == 1) {
                 String now = nowPlaying.get(c.uuid);

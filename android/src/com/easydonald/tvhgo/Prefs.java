@@ -58,6 +58,8 @@ public class Prefs {
     /** 上次获取到的 Auth 令牌，及其所属的 服务器|账号 标识 */
     public String authToken = "";
     public String authTokenKey = "";
+    /** 置顶的频道：key 为 服务器|账号|频道uuid */
+    public final java.util.Set<String> favorites = new java.util.LinkedHashSet<String>();
     /** 频道单独指定的串流 profile（uuid -> profile 名），没有则跟随默认 */
     public final java.util.Map<String, String> channelProfiles = new java.util.LinkedHashMap<String, String>();
 
@@ -144,6 +146,15 @@ public class Prefs {
             }
         }
 
+        String fav = sp.getString("favorites", "");
+        if (fav != null && !fav.isEmpty()) {
+            try {
+                JSONArray arr = new JSONArray(fav);
+                for (int i = 0; i < arr.length(); i++) p.favorites.add(arr.optString(i));
+            } catch (Exception ignored) {
+            }
+        }
+
         p.syncFromProfile();
         return p;
     }
@@ -163,6 +174,9 @@ public class Prefs {
             } catch (Exception ignored) {
             }
         }
+        JSONArray favArr = new JSONArray();
+        for (String f : favorites) favArr.put(f);
+
         org.json.JSONObject cpObj = new org.json.JSONObject();
         for (java.util.Map.Entry<String, String> e : channelProfiles.entrySet()) {
             try {
@@ -173,6 +187,7 @@ public class Prefs {
 
         c.getSharedPreferences(NAME, Context.MODE_PRIVATE).edit()
                 .putString("channel_profiles", cpObj.toString())
+                .putString("favorites", favArr.toString())
                 .putString("profiles", arr.toString())
                 .putInt("current_profile", current)
                 .putString("server", server)

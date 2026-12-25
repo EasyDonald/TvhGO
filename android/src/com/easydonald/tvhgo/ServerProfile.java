@@ -18,10 +18,4 @@ public class ServerProfile {
         this.pass = pass;
         this.profile = profile;
     }
-
-    public String hostLabel() {
-        String s = server == null ? "" : server.replace("http://", "").replace("https://", "");
-        while (s.endsWith("/")) s = s.substring(0, s.length() - 1);
-        return s;
-    }
 }

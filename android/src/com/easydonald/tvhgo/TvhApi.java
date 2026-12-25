@@ -1,7 +1,5 @@
 package com.easydonald.tvhgo;
 
-import android.util.Base64;
-
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -9,9 +7,7 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.io.OutputStream;
 import java.net.HttpURLConnection;
-import java.net.URL;
 import java.net.URLEncoder;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -29,11 +25,20 @@ public class TvhApi {
     private final HttpAuth auth;
 
     public TvhApi(String base, String user, String pass, String profile) {
-        this.base = base;
+        this.base = normalizeBase(base);
         this.user = user == null ? "" : user;
         this.pass = pass == null ? "" : pass;
         this.profile = (profile == null || profile.trim().isEmpty()) ? "pass" : profile.trim();
         this.auth = new HttpAuth(this.user, this.pass);
+    }
+
+    public static String normalizeBase(String url) {
+        String s = url == null ? "" : url.trim();
+        while (s.endsWith("/")) s = s.substring(0, s.length() - 1);
+        if (!s.isEmpty() && !s.startsWith("http://") && !s.startsWith("https://")) {
+            s = "http://" + s;
+        }
+        return s;
     }
 
     public static TvhApi from(Prefs p) {
@@ -51,11 +56,6 @@ public class TvhApi {
         return base + "|" + user;
     }
 
-    public void setAuthToken(String t) {
-        authToken = t;
-    }
-
-    /** 服务器是否需要 Digest 认证（需要走本地中继才能播放） */
     /** 当前账号的串流令牌（来自 /playlist/auth/channels） */
     private volatile String authToken = null;
     private volatile boolean useToken = false;
@@ -79,14 +79,6 @@ public class TvhApi {
         AppLog.i("TOKEN", "已获取令牌：长度 " + authToken.length()
                 + "，前缀 " + authToken.substring(0, Math.min(4, authToken.length())) + "…");
         return authToken;
-    }
-
-    public HttpAuth authRef() {
-        return auth;
-    }
-
-    public boolean isDigestAuth() {
-        return auth.isDigest();
     }
 
     /** 统一走 HttpAuth：Basic 优先，遇到 Digest 挑战自动切换 */
@@ -114,14 +106,6 @@ public class TvhApi {
         if (code == 403) throw new IOException("权限不足 (HTTP 403)：该账号没有被允许读取播放列表");
         if (code >= 400) throw new IOException("HTTP " + code);
         return text;
-    }
-
-    /** 把地址里的 profile 参数替换成指定值 */
-    private String withProfile(String url, String prof) {
-        if (url.contains("profile=")) {
-            return url.replaceAll("profile=[^&]*", "profile=" + enc(prof));
-        }
-        return url + (url.contains("?") ? "&" : "?") + "profile=" + enc(prof);
     }
 
     private JSONObject requestJson(String path, String method, String body) throws IOException {
@@ -165,6 +149,12 @@ public class TvhApi {
             si.capabilities = sb.toString();
         }
         return si;
+    }
+
+    /** 测试连接：不吞异常，直接返回服务器详情 */
+    public ServerInfo testConnection() throws IOException {
+        if (base == null || base.isEmpty()) throw new IOException("服务器地址不能为空");
+        return serverInfoDetail();
     }
 
     /** 服务器信息 */
@@ -274,12 +264,15 @@ public class TvhApi {
             s.state = o.optString("state");
             s.profile = o.optString("profile");
             s.title = o.optString("title");
+            s.descramble = o.optString("descramble", "");
             s.inBps = o.optDouble("in", 0);
             s.outBps = o.optDouble("out", 0);
             s.start = o.optLong("start", 0);
             s.errors = o.optInt("errors", 0);
             s.hostname = o.optString("hostname", "");
-            s.pids = o.optJSONArray("pids") == null ? 0 : o.optJSONArray("pids").length();
+            JSONArray pidArr = o.optJSONArray("pids");
+            s.pids = pidArr == null ? 0 : pidArr.length();
+            s.pidList = joinPids(pidArr);
             s.totalIn = o.optDouble("total_in", 0);
             s.totalOut = o.optDouble("total_out", 0);
             out.add(s);
@@ -311,7 +304,9 @@ public class TvhApi {
             in.unc = o.optInt("unc", 0);
             in.signalScale = o.optInt("signal_scale", 0);
             in.snrScale = o.optInt("snr_scale", 0);
-            in.pids = o.optJSONArray("pids") == null ? 0 : o.optJSONArray("pids").length();
+            JSONArray pidArr = o.optJSONArray("pids");
+            in.pids = pidArr == null ? 0 : pidArr.length();
+            in.pidList = joinPids(pidArr);
             in.bps = o.optLong("bps", 0);
             in.te = o.optInt("te", 0);
             in.cc = o.optInt("cc", 0);
@@ -471,16 +466,48 @@ public class TvhApi {
             e2.title = o.optString("title");
             e2.subtitle = o.optString("subtitle");
             e2.description = o.optString("description");
+            e2.dvrUuid = o.optString("dvrUuid", "");
+            e2.dvrState = o.optString("dvrState", "");
             return e2;
         } catch (org.json.JSONException ex) {
             return null;
         }
     }
 
+    /** 服务端 EPG 全量搜索（按标题关键词，不局限于当前时间窗口） */
+    public List<EpgEvent> epgSearch(String query, String channelUuid, int limit) throws IOException {
+        StringBuilder path = new StringBuilder("/api/epg/events/grid?start=0&limit=");
+        path.append(limit <= 0 ? 200 : limit).append("&sort=start&dir=ASC");
+        if (query != null && !query.trim().isEmpty()) {
+            path.append("&title=").append(enc(query.trim()));
+        }
+        if (channelUuid != null && !channelUuid.isEmpty()) {
+            path.append("&channel=").append(enc(channelUuid));
+        }
+        List<EpgEvent> out = new ArrayList<EpgEvent>();
+        JSONArray arr = requestJson(path.toString(), "GET", null).optJSONArray("entries");
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length(); i++) {
+            EpgEvent e2 = toEvent(arr, i);
+            if (e2 != null) out.add(e2);
+        }
+        return out;
+    }
+
+    private static String joinPids(JSONArray arr) {
+        if (arr == null || arr.length() == 0) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < arr.length(); i++) {
+            if (i > 0) sb.append(", ");
+            sb.append(arr.optString(i));
+        }
+        return sb.toString();
+    }
+
     /** 某频道的 EPG 节目（不传 uuid 则取全部，按开始时间升序） */
     public List<EpgEvent> epg(String channelUuid) throws IOException {
         String path = "/api/epg/events/grid?start=0&limit=500&sort=start&dir=ASC";
-        if (channelUuid != null && !channelUuid.isEmpty()) path += "&channel=" + channelUuid;
+        if (channelUuid != null && !channelUuid.isEmpty()) path += "&channel=" + enc(channelUuid);
         List<EpgEvent> out = new ArrayList<EpgEvent>();
         JSONArray arr = requestJson(path, "GET", null).optJSONArray("entries");
         if (arr == null) return out;
@@ -537,6 +564,7 @@ public class TvhApi {
                 d.uuid = o.optString("uuid");
                 d.start = o.optLong("start");
                 d.stop = o.optLong("stop");
+                d.channelUuid = o.optString("channel", "");
                 d.channelName = o.optString("channelname");
                 d.title = o.optString("disp_title", o.optString("title"));
                 d.subtitle = o.optString("disp_subtitle");
@@ -544,6 +572,7 @@ public class TvhApi {
                 d.status = o.optString("status");
                 d.schedStatus = o.optString("sched_status");
                 d.filename = o.optString("filename");
+                d.configName = o.optString("config_name", "");
                 d.filesize = o.optLong("filesize", 0);
                 d.errors = o.optInt("errors", 0);
                 d.dataErrors = o.optInt("data_errors", 0);
@@ -585,6 +614,7 @@ public class TvhApi {
                 d.uuid = o.optString("uuid");
                 d.start = o.optLong("start");
                 d.stop = o.optLong("stop");
+                d.channelUuid = o.optString("channel", "");
                 d.channelName = o.optString("channelname");
                 d.title = o.optString("disp_title", o.optString("title"));
                 d.subtitle = o.optString("disp_subtitle");
@@ -592,6 +622,7 @@ public class TvhApi {
                 d.status = o.optString("status");
                 d.schedStatus = o.optString("sched_status");
                 d.filename = o.optString("filename");
+                d.configName = o.optString("config_name", "");
                 d.filesize = o.optLong("filesize", 0);
                 d.errors = o.optInt("errors", 0);
                 d.dataErrors = o.optInt("data_errors", 0);
@@ -644,21 +675,6 @@ public class TvhApi {
             throw new IOException(e.getMessage());
         }
         postForm("/api/idnode/save", "node=" + enc(node.toString()));
-    }
-
-    /** 默认录制配置用的串流 profile 名称（读不到返回空串） */
-    public String dvrConfigProfileName() throws IOException {
-        JSONArray arr = requestJson("/api/dvr/config/grid?start=0&limit=1", "GET", null).optJSONArray("entries");
-        if (arr == null || arr.length() == 0) return "";
-        try {
-            String puuid = arr.getJSONObject(0).optString("profile");
-            if (puuid == null || puuid.isEmpty()) return "";
-            for (String[] p : profiles()) {
-                if (p[1].equals(puuid)) return p[0];
-            }
-        } catch (org.json.JSONException ignored) {
-        }
-        return "";
     }
 
     /** 重新录制（失败/已移除的条目） */
@@ -714,6 +730,49 @@ public class TvhApi {
         postForm("/api/idnode/save", "node=" + enc("{\"uuid\":\"" + uuid + "\",\"enabled\":" + enabled + "}"));
     }
 
+    /** 创建自动录制规则（按标题匹配 / 追剧录制） */
+    public void createAutorec(String name, String title, String channelUuid,
+                              String configUuid, int pri, String comment) throws IOException {
+        try {
+            JSONObject conf = new JSONObject();
+            conf.put("enabled", true);
+            if (name != null && !name.trim().isEmpty()) conf.put("name", name.trim());
+            if (title != null && !title.trim().isEmpty()) conf.put("title", title.trim());
+            if (channelUuid != null && !channelUuid.trim().isEmpty()) conf.put("channel", channelUuid.trim());
+            if (configUuid != null && !configUuid.trim().isEmpty()) conf.put("config_name", configUuid.trim());
+            conf.put("pri", pri);
+            if (comment != null && !comment.trim().isEmpty()) conf.put("comment", comment.trim());
+            postForm("/api/dvr/autorec/create", "conf=" + URLEncoder.encode(conf.toString(), "UTF-8"));
+        } catch (org.json.JSONException e) {
+            throw new IOException(e.getMessage());
+        }
+    }
+
+    /** 创建定时录制规则（按星期与起止时刻重复录制） */
+    public void createTimerec(String name, String title, String channelUuid,
+                              String startHHMM, String stopHHMM, int[] weekdays,
+                              String configUuid, int pri) throws IOException {
+        try {
+            JSONObject conf = new JSONObject();
+            conf.put("enabled", true);
+            if (name != null && !name.trim().isEmpty()) conf.put("name", name.trim());
+            if (title != null && !title.trim().isEmpty()) conf.put("title", title.trim());
+            if (channelUuid != null && !channelUuid.trim().isEmpty()) conf.put("channel", channelUuid.trim());
+            conf.put("start", startHHMM);
+            conf.put("stop", stopHHMM);
+            JSONArray days = new JSONArray();
+            if (weekdays != null) {
+                for (int d : weekdays) days.put(d);
+            }
+            conf.put("weekdays", days);
+            if (configUuid != null && !configUuid.trim().isEmpty()) conf.put("config_name", configUuid.trim());
+            conf.put("pri", pri);
+            postForm("/api/dvr/timerec/create", "conf=" + URLEncoder.encode(conf.toString(), "UTF-8"));
+        } catch (org.json.JSONException e) {
+            throw new IOException(e.getMessage());
+        }
+    }
+
     public List<DvrEntry> dvrUpcoming() throws IOException {
         List<DvrEntry> list = dvrGrid("/api/dvr/entry/grid_upcoming");
         for (DvrEntry d : list) d.finished = false;
@@ -761,24 +820,63 @@ public class TvhApi {
 
     /** 取消待录制 / 停止正在录制 */
     public void dvrCancel(String uuid) throws IOException {
-        postForm("/api/dvr/entry/cancel", "uuid=" + URLEncoder.encode(uuid, "UTF-8"));
+        postForm("/api/dvr/entry/cancel", "uuid=" + enc(uuid));
     }
 
     public void dvrStop(String uuid) throws IOException {
-        postForm("/api/dvr/entry/stop", "uuid=" + URLEncoder.encode(uuid, "UTF-8"));
+        postForm("/api/dvr/entry/stop", "uuid=" + enc(uuid));
     }
 
     /** 删除录制条目 */
     public void dvrDelete(String uuid) throws IOException {
-        postForm("/api/idnode/delete", "uuid=" + URLEncoder.encode(uuid, "UTF-8"));
+        postForm("/api/idnode/delete", "uuid=" + enc(uuid));
     }
 
-    /** 已录文件播放地址 */
+    /**
+     * 通过 Tvheadend 官方 /play/ticket/dvrfile/<uuid> 获取一次性播放票据（走 HttpAuth，同时兼容 Basic 与 Digest），
+     * 返回带 ?ticket= 的直链；保留当前配置的 base 以兼容反向代理 / HTTPS / 自定义端口。
+     */
+    public String fetchDvrTicketUrl(String uuid) throws IOException {
+        String text = requestText("/play/ticket/dvrfile/" + enc(uuid));
+        java.util.regex.Matcher tm = java.util.regex.Pattern
+                .compile("ticket=([A-Za-z0-9._~%-]+)").matcher(text);
+        if (tm.find()) {
+            String ticket = tm.group(1);
+            AppLog.i("DVR", "已获取录制播放 ticket（uuid=" + uuid + "）");
+            return base + "/dvrfile/" + enc(uuid) + "?ticket=" + enc(ticket);
+        }
+        java.util.regex.Matcher am = java.util.regex.Pattern
+                .compile("auth=([A-Za-z0-9._~%-]+)").matcher(text);
+        if (am.find()) {
+            String tok = am.group(1);
+            AppLog.i("DVR", "已从播放列表获取录制 auth（uuid=" + uuid + "）");
+            return base + "/dvrfile/" + enc(uuid) + "?auth=" + enc(tok);
+        }
+        throw new IOException("播放列表中未找到 ticket/auth 参数");
+    }
+
+    /** 已录文件播放地址（回退方案：同时携带 Basic Auth 与可选 auth 令牌） */
     public String recordingUrl(String uuid) {
         if (useToken && authToken != null && !authToken.isEmpty()) {
-            return base + "/dvrfile/" + uuid + "?auth=" + enc(authToken);
+            return baseWithBasicAuth() + "/dvrfile/" + enc(uuid) + "?auth=" + enc(authToken);
         }
-        return base.replaceFirst("://", "://" + enc(user) + ":" + enc(pass) + "@") + "/dvrfile/" + uuid;
+        return baseWithBasicAuth() + "/dvrfile/" + enc(uuid);
+    }
+
+    /** 服务器磁盘空间（/api/status/diskspace） */
+    public static class DiskSpace {
+        public long freeBytes;
+        public long usedBytes;
+        public long totalBytes;
+    }
+
+    public DiskSpace diskSpace() throws IOException {
+        JSONObject o = requestJson("/api/status/diskspace", "GET", null);
+        DiskSpace ds = new DiskSpace();
+        ds.freeBytes = o.optLong("freediskspace", 0L);
+        ds.usedBytes = o.optLong("useddiskspace", 0L);
+        ds.totalBytes = o.optLong("totaldiskspace", 0L);
+        return ds;
     }
 
     /** 录制配置列表：每项 [uuid, 显示名] */
@@ -833,14 +931,15 @@ public class TvhApi {
     /** 某频道某时间窗口的 EPG（先二分定位，再取窗口，最多 500 条） */
     public List<EpgEvent> epgChannelWindow(String channelUuid, long fromSec, long toSec) throws IOException {
         List<EpgEvent> out = new ArrayList<EpgEvent>();
-        JSONObject head = requestJson("/api/epg/events/grid?channel=" + channelUuid + "&start=0&limit=1&sort=start&dir=ASC", "GET", null);
-        int total = head.optInt("totalCount", 0);
+        String chEnc = enc(channelUuid);
+        JSONObject head = requestJson("/api/epg/events/grid?channel=" + chEnc + "&start=0&limit=1&sort=start&dir=ASC", "GET", null);
+        int total = head.optInt("totalCount", head.optInt("total", 0));
         if (total <= 0) return out;
 
         int lo = 0, hi = total - 1, pos = 0;
         while (lo <= hi) {
             int mid = (lo + hi) >>> 1;
-            JSONObject one = requestJson("/api/epg/events/grid?channel=" + channelUuid + "&start=" + mid + "&limit=1&sort=start&dir=ASC", "GET", null);
+            JSONObject one = requestJson("/api/epg/events/grid?channel=" + chEnc + "&start=" + mid + "&limit=1&sort=start&dir=ASC", "GET", null);
             JSONArray arr = one.optJSONArray("entries");
             long st = 0;
             if (arr != null && arr.length() > 0) {
@@ -852,7 +951,7 @@ public class TvhApi {
             if (st <= fromSec) { pos = mid; lo = mid + 1; } else { hi = mid - 1; }
         }
         int count = Math.min(500, Math.max(1, total - pos));
-        JSONArray arr = requestJson("/api/epg/events/grid?channel=" + channelUuid + "&start=" + pos + "&limit=" + count + "&sort=start&dir=ASC", "GET", null)
+        JSONArray arr = requestJson("/api/epg/events/grid?channel=" + chEnc + "&start=" + pos + "&limit=" + count + "&sort=start&dir=ASC", "GET", null)
                 .optJSONArray("entries");
         if (arr == null) return out;
         for (int i = 0; i < arr.length(); i++) {
@@ -892,10 +991,7 @@ public class TvhApi {
         }
     }
 
-    /** 供 VLC 直接打开的播放地址（带上账号密码） */
-    public String streamUrl(Channel c) {
-        return streamUrlForUuid(c.uuid);
-    }
+    /** 生成频道串流播放地址 */
     public String streamUrlForUuid(String uuid) {
         return streamUrlForUuid(uuid, profile);
     }
@@ -904,13 +1000,22 @@ public class TvhApi {
         String prof = (profileName == null || profileName.isEmpty()) ? profile : profileName;
         if (useToken && authToken != null && !authToken.isEmpty()) {
             AppLog.i("STREAM", "使用 Auth 令牌生成串流地址（" + prof + "）");
-            return base + "/stream/channel/" + uuid + "?profile=" + enc(prof)
+            return base + "/stream/channel/" + enc(uuid) + "?profile=" + enc(prof)
                     + "&auth=" + enc(authToken);
         }
         AppLog.i("STREAM", "使用账号密码生成串流地址（" + prof + "，令牌="
                 + (authToken == null ? "未获取" : "有但未启用") + "）");
-        return base.replaceFirst("://", "://" + enc(user) + ":" + enc(pass) + "@") +
-                "/stream/channel/" + uuid + "?profile=" + enc(prof);
+        return baseWithBasicAuth() +
+                "/stream/channel/" + enc(uuid) + "?profile=" + enc(prof);
+    }
+
+    private String baseWithBasicAuth() {
+        String u = user == null ? "" : user;
+        String p = pass == null ? "" : pass;
+        if (u.isEmpty() && p.isEmpty()) return base;
+        int idx = base.indexOf("://");
+        if (idx < 0) return base;
+        return base.substring(0, idx + 3) + enc(u) + ":" + enc(p) + "@" + base.substring(idx + 3);
     }
 
     private static String enc(String s) {

@@ -1,5 +1,6 @@
 # build output
 build/
+android/build/
 *.apk
 *.aab
 

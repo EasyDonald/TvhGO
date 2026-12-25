@@ -5,26 +5,33 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.os.Handler;
 import android.os.Looper;
-import android.util.Base64;
+import android.os.SystemClock;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * 频道台标加载：内存缓存 + 磁盘缓存 + Basic 认证。
+ * 频道台标加载：内存缓存 + 磁盘缓存 + 并发限流 + 同 URL 去重 + 退避重试。
  *
- * 磁盘缓存位于应用私有目录 picons/，文件名是 URL 的 SHA-1，
- * 因此切换服务器、刷新、重启应用都不会重新下载台标；
- * 只有调用 clearDisk() 才会清空并重新拉取。
+ * 磁盘缓存位于应用私有目录 picons/，文件名是 URL 的 SHA-1；
+ * 瞬时网络失败 / 限流不再永久拉黑，而是按指数退避冷却后自动重试，
+ * 手动刷新或切换服务器时可立即重置失败冷却。
  */
 public class ImageLoader {
 
@@ -34,23 +41,55 @@ public class ImageLoader {
 
     private static final int MAX_CACHE = 700;
     private static final int MAX_SIDE = 96;
+    /** 全局最大并发下载数（兼顾可见区域优先与反代/服务器限流） */
+    private static final int MAX_CONCURRENT_NET = 3;
+    private static final long NOT_FOUND_COOLDOWN_MS = 10 * 60_000L;
+    private static final long[] TRANSIENT_BACKOFF_MS = {
+        10_000L, 30_000L, 90_000L, 5 * 60_000L
+    };
+
+    private static final class FailRecord {
+        final int attempts;
+        final long retryAfterMs;
+        final boolean notFound;
+
+        FailRecord(int attempts, long retryAfterMs, boolean notFound) {
+            this.attempts = attempts;
+            this.retryAfterMs = retryAfterMs;
+            this.notFound = notFound;
+        }
+    }
+
+    private static final class DownloadResult {
+        final Bitmap bitmap;
+        final boolean notFound;
+
+        DownloadResult(Bitmap bitmap, boolean notFound) {
+            this.bitmap = bitmap;
+            this.notFound = notFound;
+        }
+    }
 
     private static ImageLoader instance;
 
-    private final java.util.Set<String> failed =
-            java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
-    private int okCount = 0, failCount = 0, skipCount = 0;
+    private final ConcurrentHashMap<String, FailRecord> failMap = new ConcurrentHashMap<String, FailRecord>();
+    private final Map<String, List<Callback>> inFlight = new HashMap<String, List<Callback>>();
+    private final Semaphore netLimiter = new Semaphore(MAX_CONCURRENT_NET, true);
+
+    private int failCount = 0;
 
     private final Map<String, Bitmap> cache = new LinkedHashMap<String, Bitmap>(MAX_CACHE, 0.75f, true) {
         protected boolean removeEldestEntry(Map.Entry<String, Bitmap> eldest) {
             return size() > MAX_CACHE;
         }
     };
-    private final ExecutorService pool = Executors.newFixedThreadPool(4);
+
+    private final ExecutorService uiPool = Executors.newFixedThreadPool(3);
+    private final ExecutorService preloadPool = Executors.newFixedThreadPool(2);
+    private final AtomicInteger preloadGen = new AtomicInteger(0);
     private final Handler ui = new Handler(Looper.getMainLooper());
 
     private String base = "";
-    private String auth = null;
     private String cfgBase = null, cfgUser = null, cfgPass = null;
     private HttpAuth authObj = null;
     private File diskDir = null;
@@ -73,6 +112,8 @@ public class ImageLoader {
             synchronized (cache) {
                 cache.clear();
             }
+            failMap.clear();
+            preloadGen.incrementAndGet();
         }
         authObj = new HttpAuth(user, pass);
     }
@@ -90,15 +131,27 @@ public class ImageLoader {
         return true;
     }
 
-    public boolean isFailed(String path) {
-        return path != null && failed.contains(key(path));
+    /** 当前是否处于失败冷却期（过期后返回 false，自动允许重试） */
+    public boolean isCoolingDown(String path) {
+        if (path == null) return false;
+        return isKeyCoolingDown(key(path));
     }
 
-    public int okCount() { return okCount; }
+    private boolean isKeyCoolingDown(String k) {
+        FailRecord rec = failMap.get(k);
+        if (rec == null) return false;
+        if (SystemClock.elapsedRealtime() >= rec.retryAfterMs) {
+            return false;
+        }
+        return true;
+    }
+
+    /** 手动刷新时清空失败冷却，允许立即重新下载此前失败的台标 */
+    public void resetFailures() {
+        failMap.clear();
+    }
 
     public int failCount() { return failCount; }
-
-    public int skipCount() { return skipCount; }
 
     /** 缓存键：相对地址补全为绝对地址，避免不同服务器同名相对路径串味 */
     public String key(String path) {
@@ -117,61 +170,164 @@ public class ImageLoader {
         return f != null && f.exists() && f.length() > 0;
     }
 
-    /** 同步获取（内存 → 磁盘 → 网络），供预加载使用 */
-    public Bitmap fetch(String path) {
-        if (!usable(path)) {
-            skipCount++;
-            return null;
-        }
-        final String k = key(path);
-        if (failed.contains(k)) return null;
+    private Bitmap getFromMemory(String k) {
         synchronized (cache) {
-            Bitmap c = cache.get(k);
-            if (c != null) return c;
+            return cache.get(k);
         }
-        Bitmap bmp = readDisk(k);
-        if (bmp == null) {
-            bmp = download(path);
-            if (bmp != null) {
-                writeDisk(k, bmp);
-                okCount++;
-            } else {
-                failed.add(k);
-                failCount++;
-                return null;
-            }
-        }
-        if (bmp != null) {
-            synchronized (cache) {
-                cache.put(k, bmp);
-            }
-        }
-        return bmp;
     }
 
-    public void load(final String path, final Callback cb) {
-        if (!usable(path)) return;
-        final String k = key(path);
-        if (failed.contains(k)) return;
+    private void putInMemory(String k, Bitmap bmp) {
+        if (bmp == null) return;
         synchronized (cache) {
-            Bitmap cached = cache.get(k);
-            if (cached != null) {
-                cb.onLoaded(cached);
-                return;
+            cache.put(k, bmp);
+        }
+    }
+
+    /** 异步加载台标（可见 UI 优先，自动去重并发请求） */
+    public void load(final String path, final Callback cb) {
+        if (!usable(path) || cb == null) return;
+        final String k = key(path);
+        Bitmap cached = getFromMemory(k);
+        if (cached != null) {
+            cb.onLoaded(cached);
+            return;
+        }
+        if (isKeyCoolingDown(k)) return;
+
+        boolean shouldStart = false;
+        synchronized (inFlight) {
+            List<Callback> waiters = inFlight.get(k);
+            if (waiters != null) {
+                waiters.add(cb);
+            } else {
+                waiters = new ArrayList<Callback>(2);
+                waiters.add(cb);
+                inFlight.put(k, waiters);
+                shouldStart = true;
             }
         }
-        pool.execute(new Runnable() {
+        if (!shouldStart) return;
+
+        uiPool.execute(new Runnable() {
             public void run() {
-                final Bitmap bmp = fetch(path);
-                if (bmp != null) {
-                    ui.post(new Runnable() {
-                        public void run() {
-                            cb.onLoaded(bmp);
+                Bitmap bmp = fetchInternal(path, k, false);
+                deliverResult(k, bmp);
+            }
+        });
+    }
+
+    /** 后台温和预加载：低并发 + 轻微节流，避免冲垮反代/服务器，也不与前台争抢同一 URL */
+    public void preload(final List<String> paths) {
+        if (paths == null || paths.isEmpty()) return;
+        final int gen = preloadGen.incrementAndGet();
+        final List<String> pending = new ArrayList<String>();
+        for (String p : paths) {
+            if (usable(p) && !has(p) && !isCoolingDown(p)) {
+                pending.add(p);
+            }
+        }
+        if (pending.isEmpty()) return;
+
+        final AtomicInteger remaining = new AtomicInteger(pending.size());
+        final AtomicInteger succeeded = new AtomicInteger(0);
+        for (final String path : pending) {
+            preloadPool.execute(new Runnable() {
+                public void run() {
+                    try {
+                        if (gen != preloadGen.get()) return;
+                        final String k = key(path);
+                        if (getFromMemory(k) != null || has(path) || isKeyCoolingDown(k)) return;
+
+                        boolean shouldStart = false;
+                        synchronized (inFlight) {
+                            if (!inFlight.containsKey(k)) {
+                                inFlight.put(k, new ArrayList<Callback>(1));
+                                shouldStart = true;
+                            }
                         }
-                    });
+                        if (!shouldStart) return;
+
+                        Bitmap bmp = fetchInternal(path, k, true);
+                        if (bmp != null) succeeded.incrementAndGet();
+                        deliverResult(k, bmp);
+                    } finally {
+                        if (remaining.decrementAndGet() == 0 && gen == preloadGen.get()) {
+                            AppLog.i("ICON", "台标预加载完成：成功 " + succeeded.get() + " / " + pending.size());
+                        }
+                    }
+                }
+            });
+        }
+    }
+
+    private void deliverResult(String k, final Bitmap bmp) {
+        final List<Callback> waiters;
+        synchronized (inFlight) {
+            waiters = inFlight.remove(k);
+        }
+        if (bmp == null || waiters == null || waiters.isEmpty()) return;
+        ui.post(new Runnable() {
+            public void run() {
+                for (Callback c : waiters) {
+                    c.onLoaded(bmp);
                 }
             }
         });
+    }
+
+    /** 内部加载流程：内存 -> 磁盘 -> 限流网络下载（带瞬时错误单次重试与退避记录） */
+    private Bitmap fetchInternal(String path, String k, boolean politePacing) {
+        Bitmap mem = getFromMemory(k);
+        if (mem != null) return mem;
+
+        Bitmap disk = readDisk(k);
+        if (disk != null) {
+            failMap.remove(k);
+            putInMemory(k, disk);
+            return disk;
+        }
+
+        boolean acquired = false;
+        try {
+            netLimiter.acquire();
+            acquired = true;
+            if (politePacing) {
+                Thread.sleep(30L);
+            }
+            DownloadResult res = download(path);
+            if (res.bitmap == null && !res.notFound) {
+                // 瞬时超时/连接重置：稍等 250ms 自动补救一次
+                Thread.sleep(250L);
+                res = download(path);
+            }
+            if (res.bitmap != null) {
+                failMap.remove(k);
+                writeDisk(k, res.bitmap);
+                putInMemory(k, res.bitmap);
+                return res.bitmap;
+            }
+            recordFailure(k, res.notFound);
+            failCount++;
+            return null;
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            return null;
+        } finally {
+            if (acquired) netLimiter.release();
+        }
+    }
+
+    private void recordFailure(String k, boolean notFound) {
+        FailRecord prev = failMap.get(k);
+        int attempts = prev == null ? 1 : prev.attempts + 1;
+        long cooldown;
+        if (notFound) {
+            cooldown = NOT_FOUND_COOLDOWN_MS;
+        } else {
+            int idx = Math.min(attempts - 1, TRANSIENT_BACKOFF_MS.length - 1);
+            cooldown = TRANSIENT_BACKOFF_MS[idx];
+        }
+        failMap.put(k, new FailRecord(attempts, SystemClock.elapsedRealtime() + cooldown, notFound));
     }
 
     // ---------------- 磁盘缓存 ----------------
@@ -194,7 +350,13 @@ public class ImageLoader {
         if (f == null || !f.exists() || f.length() == 0) return null;
         try {
             byte[] data = readAll(f);
-            return decode(data);
+            Bitmap bmp = decode(data);
+            if (bmp == null) {
+                // 损坏缓存文件直接清理，避免反复命中坏图
+                //noinspection ResultOfMethodCallIgnored
+                f.delete();
+            }
+            return bmp;
         } catch (Exception e) {
             return null;
         }
@@ -203,12 +365,21 @@ public class ImageLoader {
     private void writeDisk(String path, Bitmap bmp) {
         File f = diskFile(path);
         if (f == null) return;
+        File tmp = new File(f.getParentFile(), f.getName() + ".tmp");
         FileOutputStream os = null;
         try {
-            os = new FileOutputStream(f);
+            os = new FileOutputStream(tmp);
             bmp.compress(Bitmap.CompressFormat.PNG, 100, os);
             os.flush();
+            os.close();
+            os = null;
+            if (!tmp.renameTo(f)) {
+                //noinspection ResultOfMethodCallIgnored
+                tmp.delete();
+            }
         } catch (Exception ignored) {
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
         } finally {
             try {
                 if (os != null) os.close();
@@ -236,11 +407,12 @@ public class ImageLoader {
 
     /** 清空内存与磁盘缓存（设置中手动触发） */
     public void clearDisk(Context ctx) {
+        preloadGen.incrementAndGet();
         synchronized (cache) {
             cache.clear();
         }
-        failed.clear();
-        okCount = failCount = skipCount = 0;
+        failMap.clear();
+        failCount = 0;
         File dir = new File(ctx.getCacheDir(), "picons");
         File[] files = dir.listFiles();
         if (files != null) {
@@ -250,22 +422,30 @@ public class ImageLoader {
 
     // ---------------- 网络 ----------------
 
-    private Bitmap download(String path) {
+    private DownloadResult download(String path) {
         HttpURLConnection c = null;
         try {
             String url = path.startsWith("http") ? path : base + "/" + path;
             c = authObj == null
                     ? (HttpURLConnection) new URL(url).openConnection()
                     : authObj.open(url, "GET", null, 8000, 10000);
+            int code = c.getResponseCode();
+            if (code == 404 || code == 410) {
+                return new DownloadResult(null, true);
+            }
+            if (code < 200 || code >= 300) {
+                return new DownloadResult(null, false);
+            }
             InputStream in = c.getInputStream();
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
             byte[] buf = new byte[8192];
             int n;
             while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
             in.close();
-            return decode(bos.toByteArray());
+            Bitmap bmp = decode(bos.toByteArray());
+            return new DownloadResult(bmp, false);
         } catch (Exception e) {
-            return null;
+            return new DownloadResult(null, false);
         } finally {
             if (c != null) c.disconnect();
         }
@@ -302,7 +482,7 @@ public class ImageLoader {
     }
 
     private byte[] readAll(File f) throws Exception {
-        java.io.FileInputStream in = new java.io.FileInputStream(f);
+        FileInputStream in = new FileInputStream(f);
         ByteArrayOutputStream bos = new ByteArrayOutputStream();
         byte[] buf = new byte[8192];
         int n;

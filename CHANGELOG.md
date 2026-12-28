@@ -5,16 +5,36 @@ All notable changes to TvhGO are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.0]
+## [2.0.0] — Major Rewrite / 2.0.0 架构重构大更新
 
-### Changed
-- Dialogs: windows that show details, confirmations or forms are now centred; action menus and pickers stay as bottom sheets.
-- Status page rewritten to mirror the Tvheadend API: server name, `sw_version`, `api_version`, capabilities, channel/group counts, subscriptions, input streams and connections. Subscriptions show user, client, channel, service, state, profile, start time, errors, bitrate, totals, PID count and address; inputs show `subs`, `weight`, `pids`, `signal`/`signal_scale`, `snr`/`snr_scale`, `ber`, `unc`, `bps`, `te`, `cc` and the bit/block error counters; connections show type, user, peer, server, streaming state, start time and id.
-- Channel list: pinned channels (★) are sorted first; long-press a channel to pin or unpin it.
+> **Major Architecture & UX Rewrite**: TvhGO 2.0.0 is a ground-up Jetpack Compose + Material 3 + Media3 rewrite. Legacy `1.x` releases remain preserved for users who prefer the original build.
 
 ### Added
-- EPG: switch between the timeline and a list view; the list has a search field matching title, channel name, subtitle and description, sorted by start time.
-- First-run: a welcome dialog explains the server setup, and the server form has a “Test connection” button that reports the server name or the reason for failure.
+- **Jetpack Compose + Kotlin + Gradle 8.13 + R8 Full Mode** architecture, replacing legacy View/manual-build scripts with modular UI packages (`channels`, `dvr`, `epg`, `status`, `settings`, `player`, `components`, `state`, `theme`).
+- **Built-in Broadcast Player (Media3 ExoPlayer + Jellyfin FFmpeg)**:
+  - Bundled `media3-ffmpeg-decoder` (`libffmpegJNI.so`) supporting **MP2 / AC-3 / E-AC-3 / DTS / AAC-LATM / TrueHD / MLP / FLAC / ALAC / Opus / PCM**.
+  - Real-time **Stereo / Left / Right** PCM channel mixer (`ChannelMixAudioProcessor`) for dual-audio broadcast streams without rebuffering.
+  - **GPU Adaptive Deinterlacing** (`DeinterlaceGlEffect`) toggle in Settings and inside the player toolbar, recreating `ExoPlayer` cleanly on toggle.
+  - **HW/SW Video Decode Resilience**: automatic fallback on decoder errors, an **8-second silent HW-stall watchdog**, and a manual `HW / SW` toolbar toggle.
+  - **AVS / AVS+ / AVS2 / AVS3** MPEG-TS demuxing (`BroadcastTsPayloadReaderFactory`) and device `MediaCodecList` hardware decoder detection.
+  - Full-screen vector OSD: searchable live channel zapping drawer, 1-tap **Record current programme** button, audio/subtitle/speed pickers, **7-mode aspect ratio** via `TextureView` matrix scaling (true **forced 16:9**, **forced 4:3**, and full-screen stretch), real-time stream info dialog, PiP, screen lock, portrait-scrollable bottom toolbar, and edge-safe brightness/volume/seek gestures calibrated to real system baselines.
+- **Channels Dual Views & Smart Picons**:
+  - Classic **List mode** and **2-column Card Grid mode**, horizontal group chip bar, pinned channels (`★`), and installed external video player scanner.
+  - Automatic EPG rollover refresh on program boundary and app resume so live progress bars stay current.
+  - Concurrency-capped picon loader (`ImageLoader`) with in-flight URL deduplication, exponential backoff retry, atomic disk cache writes, and manual-refresh cooldown reset.
+- **EPG & DVR Enhancements**:
+  - EPG Timeline Canvas & searchable List dual views, `Now / +3h` navigation, `6h / 12h / 24h` window, server-wide EPG search, and channel-scoped booking status in `ChannelDetailActivity`.
+  - Custom Compose **Date & Time Picker** (`TvhDateTimePickerDialog` / `TvhTimePickerDialog`) and **searchable, tag-filtered channel picker** (`DvrChannelPickerSheet`) across recording creation, editing, and timerec rules.
+  - Active recording action menu (live details, play recorded part, edit, stop, cancel, delete), red destructive button highlighting, server total/free disk space display (`/api/status/diskspace`), and official `/play/ticket/dvrfile/<uuid>` one-time ticket authentication for DVR playback and downloads.
+- **Real-Time Status Page**:
+  - Mirrors Tvheadend `/api/serverinfo`, `/api/status/subscriptions`, `/api/status/inputs`, and `/api/status/connections` with toggleable 1s live refresh and web-UI-matched `kbps` subscription & input stream bitrates.
+- **Split Server Configuration & Onboarding**:
+  - Welcome dialog with inline connection test and one-tap LAN sync / import.
+  - Server profile form split into **HTTP/HTTPS protocol**, **Host / IP** (auto-brackets bare IPv6, auto-parses pasted full URLs), **numeric Port**, and optional **Webroot path**.
+- **Encrypted LAN Data Sync & Backup** (`LanSyncActivity`, `LanSyncEngine`, `ConfigBackup`): UDP radar discovery, 4-digit PIN **AES-256-GCM** encrypted transfer, manual `IP:port` fallback, and SAF JSON import/export.
+- **In-App Auto-Updater** (`AppUpdater`) with built-in `github.io` static update manifest + direct GitHub API + built-in/custom mirror prefix fallback, live download progress, and `FileProvider` APK installer.
+- **Material You & Liquid Glass Design**: Android 12+ dynamic color with blue-slate Material 3 fallback, System/Dark/Light theme selector, draggable Liquid Glass floating bottom bar and toggles, flat Material 3 center dialogs and card-styled bottom sheets, and 100% deduplicated 简体中文 / 繁體中文 / English / 日本語 localization.
+- **GitHub Actions CI/Release Workflow** (`.github/workflows/android-build.yml`) with Gradle Wrapper and safe Base64 keystore decoding.
 
 ## [1.98]
 

@@ -89,7 +89,12 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           VER="${TAG#v}"
           echo "release_name=TvhGO ${VER}" >> "$GITHUB_OUTPUT"
-          git tag -l --format='%(contents)' "$TAG" > RELEASE_NOTES.md
+          git fetch --no-tags --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
+          if [ "$(git cat-file -t "refs/tags/${TAG}" 2>/dev/null)" = "tag" ]; then
+            git tag -l --format='%(contents)' "$TAG" > RELEASE_NOTES.md
+          else
+            : > RELEASE_NOTES.md
+          fi
           if [ -s RELEASE_NOTES.md ]; then
             echo "has_notes=true" >> "$GITHUB_OUTPUT"
           else

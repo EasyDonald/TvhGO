@@ -5,6 +5,11 @@ All notable changes to TvhGO are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.1]
+
+### Fixed
+- **1080i PAFF interlaced H.264 broadcast decoding**: removed `FLAG_DETECT_ACCESS_UNITS` from `TsExtractor` / `BroadcastTsPayloadReaderFactory` so Media3 `H264Reader` preserves paired top/bottom fields within standard AUD access units instead of splitting them on `bottomFieldFlag` changes. Fixes hardware decoder hangs (black screen with traffic flowing) and software decoder freeze/green-screen/macroblock corruption on interlaced broadcast streams while retaining `FLAG_ALLOW_NON_IDR_KEYFRAMES` for fast open-GOP tuning.
+
 ## [2.0.0] — Major Rewrite / 2.0.0 架构重构大更新
 
 > **Major Architecture & UX Rewrite**: TvhGO 2.0.0 is a ground-up Jetpack Compose + Material 3 + Media3 rewrite. Legacy `1.x` releases remain preserved for users who prefer the original build.

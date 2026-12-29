@@ -462,10 +462,7 @@ class PlayerActivity : ComponentActivity() {
 
             val baseExtractors = DefaultExtractorsFactory()
                 .setConstantBitrateSeekingEnabled(true)
-                .setTsExtractorFlags(
-                    DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
-                        DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
-                )
+                .setTsExtractorFlags(DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES)
 
             // 包装 ExtractorsFactory：将标准 TsExtractor 替换为支持广电 AVS / AVS+ / AVS2 / AVS3 且完整支持 DVB 字幕解析的 TsExtractor
             val subtitleParserFactory = DefaultSubtitleParserFactory()

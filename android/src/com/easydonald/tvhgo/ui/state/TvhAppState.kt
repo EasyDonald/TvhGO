@@ -1231,7 +1231,7 @@ class TvhAppState(
 
     fun currentAppVersion(): String = runCatching {
         activity.packageManager.getPackageInfo(activity.packageName, 0).versionName.orEmpty()
-    }.getOrDefault("2.0.0")
+    }.getOrDefault("2.0.1")
 
     fun updateProxyPrefix(raw: String) {
         val clean = com.easydonald.tvhgo.AppUpdater.normalizeProxy(raw)

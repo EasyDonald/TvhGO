@@ -70,11 +70,14 @@ object BroadcastCodecDetector {
  * 支持广电 AVS / AVS+ / AVS2 / AVS3 的 MPEG-TS PayloadReader 工厂：
  * 对标准 H.264/HEVC/MPEG-2/MP2/AC-3/E-AC-3/DTS/DVB 字幕等完全委托给 DefaultTsPayloadReaderFactory，
  * 额外接管 0x42 (AVS/AVS+)、0xD2 (AVS2)、0xD4 (AVS3) 广电视频流。
+ *
+ * 注意：禁止开启 FLAG_DETECT_ACCESS_UNITS——否则 Media3 H264Reader 会按 bottomFieldFlag
+ * 把 1080i PAFF 隔行广播流的顶场与底场拆成两个残缺样本，
+ * 导致硬解黑屏卡死、软解定格花屏与绿屏。
  */
 @OptIn(UnstableApi::class)
 class BroadcastTsPayloadReaderFactory(
-    flags: Int = DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
-        DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
+    flags: Int = DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES
 ) : TsPayloadReader.Factory {
 
     private val delegate = DefaultTsPayloadReaderFactory(flags)
